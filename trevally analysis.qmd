@@ -1,0 +1,722 @@
+---
+title: "trevally analysis"
+author: "Yuki"
+format: html
+editor: visual
+---
+
+# Is there sexual dimorphism?
+
+## PCA
+
+```{r, message=FALSE, warning=FALSE}
+library(ggplot2)
+library(reshape2)
+library(dplyr)
+library(vegan)
+```
+
+```{r}
+trev <- read.csv("E:/MSCI 9231/cleaned_Pd_data.csv")
+
+trev <- trev %>% filter(!(sex=="Unknown")) %>%
+  filter(FL< 50) %>%
+  filter(FL> 20)
+
+trev$sex <- factor(trev$sex)
+
+morpho <- trev %>%
+  dplyr::select(7:20)
+
+pca <- prcomp(morpho, scale. = TRUE)
+
+scores <- as.data.frame(pca$x)
+scores$sex <- trev$sex
+scores <- scores %>% filter(PC1> -15)
+
+loadings <- as.data.frame(pca$rotation[,1:2])
+loadings$trait <- rownames(loadings)
+
+# variance explained
+var_exp <- summary(pca)$importance[2,1:2] * 100
+
+# scale factor to stretch loadings into score space
+scale_factor <- 5
+
+ggplot() +
+  # individuals
+  geom_point(data = scores,
+             aes(x = PC1, y = PC2, colour = sex),
+             alpha = 0.7, size = 3) +
+
+  # loading arrows
+  geom_segment(data = loadings,
+               aes(x = 0, y = 0,
+                   xend = PC1 * scale_factor,
+                   yend = PC2 * scale_factor),
+               arrow = arrow(length = unit(0.25, "cm")),
+               colour = "purple", linewidth = 0.8) +
+  
+  # loading labels
+  geom_text(data = loadings,
+            aes(x = PC1 * scale_factor,
+                y = PC2 * scale_factor,
+                label = trait),
+            colour = "red", size = 4, vjust = -0.5) +
+  
+  # dual axes: scores (primary) + loadings (secondary)
+  scale_x_continuous(
+    name = paste0("PC1 (", round(var_exp[1], 2), "%)"),
+    sec.axis = sec_axis(~ . / scale_factor,
+                        name = "PC1 loadings")
+  ) +
+  scale_y_continuous(
+    name = paste0("PC2 (", round(var_exp[2], 2), "%)"),
+    sec.axis = sec_axis(~ . / scale_factor,
+                        name = "PC2 loadings")
+  ) +
+  
+  theme_minimal(base_size = 14) +
+  labs(title = "PCA Biplot")
+```
+
+```{r}
+load_df <- melt(loadings, id.vars = "trait")
+
+ggplot(load_df, aes(trait, value, fill = variable)) +
+  geom_bar(stat = "identity", position = "dodge") +
+  coord_flip() +
+  theme_minimal(base_size = 14) +
+  labs(title = "PCA Loadings for PC1 and PC2",
+       x = "Morphometric Trait",
+       y = "Loading")
+
+```
+
+```{r}
+adonis2(morpho ~ trev$sex, permutations = 999, method = "bray")
+```
+
+## Correlation to FL
+
+```{r, message=FALSE, warning=FALSE}
+library(GGally)
+library(tidyverse)
+```
+
+```{r}
+ggpairs(trev |> select(c(FL, PM:LH)))
+```
+
+No feature has a correlation lower than 0.6, all feature is highly correlated to FL.
+
+## ANCOVA
+
+```{r, message=FALSE, warning=FALSE}
+library(tidyr)
+library(purrr)
+library(broom)
+```
+
+```{r}
+morpho_cols <- names(trev)[c(7:9, 11:20)] #omit FL
+
+long_data <- trev %>%
+  pivot_longer(
+    cols = all_of(morpho_cols),
+    names_to = "measurement",
+    values_to = "value"
+  )
+
+ancova_predictions <- long_data %>%
+  group_by(measurement) %>%
+  group_modify(~{
+    # Fit full model
+    full_mod <- lm(value ~ FL * sex, data = .x)
+    full_anova <- anova(full_mod)
+    
+    # Check interaction
+    p_int <- full_anova["FL:sex", "Pr(>F)"]
+    
+    # Choose model
+    if (p_int < 0.05) {
+      mod <- full_mod
+      model_type <- "Full (different slopes)"
+    } else {
+      mod <- lm(value ~ FL + sex, data = .x)
+      model_type <- "Reduced (parallel slopes)"
+    }
+    
+    # Generate predictions across FL range
+    newdat <- expand.grid(
+      FL = seq(min(.x$FL), max(.x$FL), length.out = 100),
+      sex = levels(.x$sex)
+    )
+    
+    preds <- cbind(newdat, predict(mod, newdat, interval = "confidence"))
+    preds$model <- model_type
+    preds
+  })
+
+
+ggplot() +
+  # Raw data points
+  geom_point(data = long_data,
+             aes(x = FL, y = value, colour = sex),
+             alpha = 0.5, size = 1.8) +
+  
+  # Fitted ANCOVA lines
+  geom_line(data = ancova_predictions,
+            aes(x = FL, y = fit, colour = sex),
+            linewidth = 1.2) +
+  
+  # Confidence bands
+  geom_ribbon(data = ancova_predictions,
+              aes(x = FL, ymin = lwr, ymax = upr, fill = sex),
+              alpha = 0.15, colour = NA) +
+  
+  facet_wrap(~ measurement, scales = "free") +
+  
+  theme_minimal(base_size = 14) +
+  labs(title = "ANCOVA of Morphometric Traits Controlling for FL",
+       x = "Fork Length (FL)",
+       y = "Adjusted Morphometric Value") +
+  scale_colour_manual(values = c("Male" = "#d95f02", "Female" = "#1b9e77")) +
+  scale_fill_manual(values = c("Male" = "#d95f02", "Female" = "#1b9e77"))
+```
+
+```{r}
+morpho_cols <- names(trev)[c(7:9, 11:20)]
+
+long_data <- trev %>%
+  pivot_longer(
+    cols = all_of(morpho_cols),
+    names_to = "measurement",
+    values_to = "value"
+  )
+
+long_data <- long_data %>% 
+  filter(measurement %in% c("PM", "MX", "MD", "DH"))
+
+ancova_predictions <- long_data %>%
+  group_by(measurement) %>%
+  group_modify(~{
+    # Fit full model
+    full_mod <- lm(value ~ FL * sex, data = .x)
+    full_anova <- anova(full_mod)
+    
+    # Check interaction
+    p_int <- full_anova["FL:sex", "Pr(>F)"]
+    
+    # Choose model
+    if (p_int < 0.05) {
+      mod <- full_mod
+      model_type <- "Full (different slopes)"
+    } else {
+      mod <- lm(value ~ FL + sex, data = .x)
+      model_type <- "Reduced (parallel slopes)"
+    }
+    
+    # Generate predictions across FL range
+    newdat <- expand.grid(
+      FL = seq(min(.x$FL), max(.x$FL), length.out = 100),
+      sex = levels(.x$sex)
+    )
+    
+    preds <- cbind(newdat, predict(mod, newdat, interval = "confidence"))
+    preds$model <- model_type
+    preds
+  })
+
+
+ggplot() +
+  # Raw data points
+  geom_point(data = long_data,
+             aes(x = FL, y = value, colour = sex),
+             alpha = 0.5, size = 1.8) +
+  
+  # Fitted ANCOVA lines
+  geom_line(data = ancova_predictions,
+            aes(x = FL, y = fit, colour = sex),
+            linewidth = 1.2) +
+  
+  # Confidence bands
+  geom_ribbon(data = ancova_predictions,
+              aes(x = FL, ymin = lwr, ymax = upr, fill = sex),
+              alpha = 0.15, colour = NA) +
+  
+  facet_wrap(~ measurement, scales = "free") +
+  
+  theme_minimal(base_size = 14) +
+  labs(title = "ANCOVA of Morphometric Traits Controlling for FL",
+       x = "Fork Length (FL)",
+       y = "Adjusted Morphometric Value") +
+  scale_colour_manual(values = c("Male" = "#d95f02", "Female" = "#1b9e77")) +
+  scale_fill_manual(values = c("Male" = "#d95f02", "Female" = "#1b9e77"))
+```
+
+Parallel slopes = isometric growth
+
+no obvious intercept difference
+
+# Which feature?
+
+The above analysis shows there are certain features could contribute to sexual dimorphism, but by how much and can we predict sex through modelling?
+
+## LASSO with raw data
+
+```{r, message=FALSE, warning=FALSE}
+library(glmnet)
+library(caret)
+```
+
+```{r}
+#set training and testing data
+set.seed(123)
+trainIndex <- sample(1:nrow(trev), 0.7 * nrow(trev))
+trev_train <- trev[trainIndex, ]
+trev_test <- trev[-trainIndex, ]
+
+trev_train <- trev_train %>%
+  select(c(5,7:20))
+
+trev_test <- trev_test %>%
+  select(c(5, 7:20))
+```
+
+```{r}
+trev_las <- trev_train
+
+# recode sex properly
+trev_las$sex <- ifelse(trev_train$sex == "Female", 1, 0) #Male=0, Female=1
+
+# predictors
+morpho <- trev_las %>% select(-sex)
+x <- data.matrix(morpho)
+
+# response
+y <- trev_las$sex
+
+set.seed(123)
+
+cv_model <- cv.glmnet(x, y, alpha = 1, family = "binomial")
+
+best_lambda <- cv_model$lambda.min
+
+best_model <- glmnet(x, y, alpha = 1, lambda = best_lambda, family = "binomial")
+coef(best_model)
+
+```
+
+```{r}
+morpho_test <- trev_test %>% select(-sex)
+x_test <- data.matrix(morpho_test)
+y_test <- ifelse(trev_test$sex == "Female", 1, 0)
+
+#Predicition accuracy
+pred_prob <- predict(best_model, newx = x_test, 
+                     s = best_lambda, type = "response")
+pred_class <- ifelse(pred_prob > 0.5, 1, 0)
+
+confusionMatrix(
+  factor(pred_class),
+  factor(y_test),
+  positive = "1"
+) #1 = Female
+```
+
+Males have longer jaws (PM and MD).
+
+## LASSO using residuals
+
+```{r}
+#Calculation of residual data
+residual_data <- trev_train
+
+for (trait in morpho_cols) {
+  model <- lm(residual_data[[trait]] ~ residual_data$FL)
+  residual_data[[paste0(trait, "_resid")]] <- resid(model)
+}
+
+residual_data <- residual_data %>%
+  dplyr::select(c(1, 16:28))
+
+trev_las_r <- residual_data
+
+# recode sex properly
+trev_las_r$sex <- ifelse(residual_data$sex == "Female", 1, 0) #Male=0, Female=1
+
+# predictors
+morpho_r <- trev_las_r %>% dplyr::select(-sex)
+x_r <- data.matrix(morpho_r)
+
+# response
+y_r <- trev_las_r$sex
+
+set.seed(123)
+
+cv_model_r <- cv.glmnet(x_r, y_r, alpha = 1, family = "binomial")
+
+best_lambda_r <- cv_model_r$lambda.min
+
+best_model_r <- glmnet(x_r, y_r, alpha = 1, lambda = best_lambda_r, family = "binomial")
+coef(best_model_r)
+```
+
+```{r}
+residual_test <- trev_test
+
+for (trait in morpho_cols) {
+  model_t <- lm(residual_test[[trait]] ~ residual_test$FL)
+  residual_test[[paste0(trait, "_resid")]] <- resid(model_t)
+}
+
+residual_test <- residual_test %>%
+  dplyr::select(c(1, 16:28))
+
+morpho_test_r <- residual_test %>% dplyr::select(-sex)
+x_test_r <- data.matrix(morpho_test_r)
+y_test_r <- ifelse(residual_test$sex == "Female", 1, 0)
+
+#Predicition accuracy
+pred_prob_r <- predict(best_model_r, newx = x_test_r, s = best_lambda_r, type = "response")
+pred_class_r <- ifelse(pred_prob_r > 0.5, 1, 0)
+
+confusionMatrix(
+  factor(pred_class_r),
+  factor(y_test_r),
+  positive = "1"
+) #0 = Male
+```
+
+Accuracy has increased. MD and PM is still the chosen one. Ratio is being tested next.
+
+## LASSO with ratio
+
+```{r}
+#Calculation of ratio
+ratio_data <- trev_train
+
+# 1. Create all ratios of each morphological feature over FL
+for (i in morpho_cols) {
+  if (i != "FL") {
+    new_col <- paste0(i, "_over_FL")
+    ratio_data[[new_col]] <- ratio_data[[i]] / ratio_data[["FL"]]
+  }
+}
+
+# 2. Add the 8 specific biologically meaningful ratios
+special_pairs <- list(
+ c("PM", "MD"),
+  c("MD", "PM"),
+  c("PM", "MX"),
+  c("MX","PM"),
+  c("MD", "MX"),
+  c("MX", "MD"),
+ c("EW", "EH"),
+ c("EH", "EW")
+)
+
+for (pair in special_pairs) {
+  i <- pair[1]
+  j <- pair[2]
+  new_col <- paste0(i, "_over_", j)
+  ratio_data[[new_col]] <- ratio_data[[i]] / ratio_data[[j]]
+}
+
+ratio_data <- ratio_data |>
+  dplyr::select(c(1, 16:36))
+```
+
+```{r}
+trev_las_rt <- ratio_data
+
+# recode sex properly
+trev_las_rt$sex <- ifelse(ratio_data$sex == "Female", 1, 0) #Male=0, Female=1
+
+# predictors
+morpho_rt <- trev_las_rt %>% dplyr::select(-sex)
+x_rt <- data.matrix(morpho_rt)
+
+# response
+y_rt <- trev_las_rt$sex
+
+set.seed(123)
+
+cv_model_rt <- cv.glmnet(x_rt, y_rt, alpha = 1, family = "binomial")
+
+best_lambda_rt <- cv_model_rt$lambda.min
+
+best_model_rt <- glmnet(x_rt, y_rt, alpha = 1, 
+                        lambda = best_lambda_rt, family = "binomial")
+coef_min <- coef(best_model_rt)
+nonzero <- coef_min[coef_min[,1] != 0, , drop = FALSE]
+nonzero
+```
+
+```{r}
+ratio_test <- trev_test
+
+for (i in morpho_cols) {
+  if (i != "FL") {
+    new_col <- paste0(i, "_over_FL")
+    ratio_test[[new_col]] <- ratio_test[[i]] / ratio_test[["FL"]]
+  }
+}
+
+# 2. Add the four specific biologically meaningful ratios
+special_pairs <- list(
+c("PM", "MD"),
+  c("MD", "PM"),
+  c("PM", "MX"),
+  c("MX","PM"),
+  c("MD", "MX"),
+  c("MX", "MD"),
+ c("EW", "EH"),
+ c("EH", "EW")
+)
+
+for (pair in special_pairs) {
+  i <- pair[1]
+  j <- pair[2]
+  new_col <- paste0(i, "_over_", j)
+  ratio_test[[new_col]] <- ratio_test[[i]] / ratio_test[[j]]
+}
+
+ratio_test <- ratio_test |>
+  dplyr::select(c(1, 16:36))
+
+morpho_test_rt <- ratio_test %>% dplyr::select(-sex)
+x_test_rt <- data.matrix(morpho_test_rt)
+y_test_rt <- ifelse(ratio_test$sex == "Female", 1, 0)
+
+#Predicition accuracy
+pred_prob_rt <- predict(best_model_rt, newx = x_test_rt, 
+                        s = best_lambda_rt, type = "response")
+pred_class_rt <- ifelse(pred_prob_rt > 0.5, 1, 0)
+
+pred_class_rt <- factor(pred_class_rt, levels = c(0, 1))
+y_test_rt  <- factor(y_test_rt, levels = c(0, 1))
+
+confusionMatrix(pred_class_rt,y_test_rt,positive = "1") #0 = Male
+```
+
+Accuracy has decreased, positive predictive is very low.
+
+## Classification Tree using raw data
+
+```{r, message=FALSE, warning=FALSE}
+library(rpart)
+library(rpart.plot)
+library(caret)
+```
+
+```{r}
+set.seed(123)  # For reproducibility
+tree_model <- rpart(
+  sex ~ .,          # Formula: target ~ predictors
+  data = trev_train,          # Dataset
+  method = "class",     # Classification mode
+  control = rpart.control(cp = 0.01) # Complexity parameter to avoid overfitting
+)
+
+# Print model summary
+print(tree_model)
+
+# Plot the tree
+rpart.plot(tree_model, type = 2, extra = 104, fallen.leaves = TRUE,
+           main = "Classification Tree for Trevally")
+
+# Predict on the test dataset
+tree_predictions <- predict(tree_model, trev_test, type = "class")
+
+# Evaluate accuracy
+confusionMatrix(tree_predictions, trev_test$sex)
+```
+
+It identify PM, HL and MD as the classification feature, but with a very low accuracy.
+
+## Classification Tree with residuals
+
+```{r}
+set.seed(123)  # For reproducibility
+tree_model_re <- rpart(
+  sex ~ .,          # Formula: target ~ predictors
+  data = residual_data,          # Dataset
+  method = "class",     # Classification mode
+  control = rpart.control(cp = 0.01) # Complexity parameter to avoid overfitting
+)
+
+# Print model summary
+print(tree_model_re)
+
+# Plot the tree
+rpart.plot(tree_model_re, type = 2, extra = 104, fallen.leaves = TRUE,
+           main = "Classification Tree for Tailor", cex = 0.6, tweak = 1)
+
+# Predict on the test dataset
+tree_predictions_re <- predict(tree_model_re, residual_test, type = "class")
+
+# Evaluate accuracy
+confusionMatrix(tree_predictions_re, residual_test$sex)
+```
+
+MD is the top chosen feature, although there is an increase in accuracy and positive predictive, the model is struggling, MD is repeated for 3 times with different values.
+
+## Classification Tree using ratio data
+
+```{r}
+set.seed(123)  # For reproducibility
+tree_model_ra <- rpart(
+  sex ~ .,          # Formula: target ~ predictors
+  data = ratio_data,          # Dataset
+  method = "class",     # Classification mode
+  control = rpart.control(cp = 0.01) # Complexity parameter to avoid overfitting
+)
+
+# Print model summary
+print(tree_model_ra)
+
+# Plot the tree
+rpart.plot(tree_model_ra, type = 2, extra = 104, fallen.leaves = TRUE,
+           main = "Classification Tree for Tailor (in ratio)",
+           cex = 0.8, tweak = 1)
+
+# Predict on the test dataset
+tree_predictions_ra <- predict(tree_model_ra, ratio_test, type = "class")
+
+# Evaluate accuracy
+confusionMatrix(tree_predictions_ra, ratio_test$sex)
+```
+
+Accuracy decreases again, the model identify 3 different ratio for use. Could not identify the best ratio.
+
+## Random Forest using raw data
+
+```{r, message=FALSE, warning=FALSE}
+library(randomForest)
+```
+
+```{r}
+rf_model <- randomForest(sex ~ ., data = trev_train)
+#Print the summary of the forest
+print(rf_model)
+#Note the significance of each features in the forest
+importance(rf_model)
+
+#Predict on the same dataset
+rf_predictions <- predict(rf_model, trev_test)
+confusionMatrix(rf_predictions, trev_test$sex)
+```
+
+There is a high error rate of 40%. FH and EW is now more important, with MD and DO follow behind. All the features have great importance.
+
+## Random Forest using residuals
+
+```{r}
+rf_model_re <- randomForest(sex ~ ., data = residual_data)
+#Print the summary of the forest
+print(rf_model_re)
+#Note the significance of each features in the forest
+importance(rf_model_re)
+
+#Predict on the same dataset
+rf_predictions_re <- predict(rf_model_re, residual_test)
+confusionMatrix(rf_predictions_re, residual_test$sex)
+```
+
+The error rate increases...MD now is the chosen one.
+
+## Random Forest using ratio
+
+```{r}
+rf_model_ra <- randomForest(sex ~ ., data = ratio_data)
+#Print the summary of the forest
+print(rf_model_ra)
+#Note the significance of each features in the forest
+importance(rf_model_ra)
+varImpPlot(rf_model_ra)
+
+#Predict on the same dataset
+rf_predictions_ra <- predict(rf_model_ra, ratio_test)
+confusionMatrix(rf_predictions_ra, ratio_test$sex)
+```
+
+EH over PM stood out greatly! But error rate is still very high!
+
+## Logistic regression with raw data
+
+```{r}
+trev_logr_train<- trev_train
+trev_logr_train$sex <- ifelse(trev_train$sex == "Female", 1, 0) #Male=0, Female=1
+
+trev_logr_test <- trev_test
+trev_logr_test$sex <- ifelse(trev_test$sex == "Female", 1, 0) #Male=0, Female=1
+
+
+#Fit in the model with the training data
+model_log <- glm(sex ~ FL +., family=binomial (link='logit'), data=trev_logr_train)
+summary(model_log)
+
+#Predict
+fitted.results <- predict(model_log,newdata=trev_logr_test, type='response')
+fitted.results <- ifelse(fitted.results > 0.5,1,0)
+# Convert predictions to factor with correct levels
+predictions <- factor(fitted.results, levels = c(0,1))
+# Ensure test labels are also factors with same levels
+test.labels <- factor(trev_logr_test$sex, levels = c(0,1))
+# Confusion matrix
+confusionMatrix(predictions, test.labels)
+```
+
+## Logistic regression with residual data
+
+```{r}
+trev_logr_residual<- residual_data
+trev_logr_residual$sex <- ifelse(residual_data$sex == "Female", 1, 0) #Male=0, Female=1
+
+trev_logr_rtest <- residual_test
+trev_logr_rtest$sex <- ifelse(residual_test$sex == "Female", 1, 0) #Male=0, Female=1
+
+
+#Fit in the model with the training data
+model_rlog <- glm(sex ~ ., family=binomial (link='logit'), data=trev_logr_residual)
+summary(model_rlog)
+
+#Predict
+fitted.results <- predict(model_rlog,
+                          newdata=trev_logr_rtest, type='response')
+fitted.results <- ifelse(fitted.results > 0.5,1,0)
+# Convert predictions to factor with correct levels
+predictions <- factor(fitted.results, levels = c(0,1))
+# Ensure test labels are also factors with same levels
+test.labels <- factor(trev_logr_rtest$sex, levels = c(0,1))
+# Confusion matrix
+confusionMatrix(predictions, test.labels)
+```
+
+## Logistic regression with ratio data
+
+```{r}
+trev_logr_ratio<- ratio_data
+trev_logr_ratio$sex <- ifelse(ratio_data$sex == "Female", 1, 0) #Male=0, Female=1
+
+trev_logr_ratest <- ratio_test
+trev_logr_ratest$sex <- ifelse(ratio_test$sex == "Female", 1, 0) #Male=0, Female=1
+
+
+#Fit in the model with the training data
+model_ralog <- glm(sex ~ ., family=binomial (link='logit'), data=trev_logr_ratio)
+summary(model_ralog)
+
+#Predict
+fitted.results <- predict(model_ralog,
+                          newdata=trev_logr_ratest, type='response')
+fitted.results <- ifelse(fitted.results > 0.5,1,0)
+# Convert predictions to factor with correct levels
+predictions <- factor(fitted.results, levels = c(0,1))
+# Ensure test labels are also factors with same levels
+test.labels <- factor(trev_logr_ratest$sex, levels = c(0,1))
+# Confusion matrix
+confusionMatrix(predictions, test.labels)
+```
