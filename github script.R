@@ -1,8 +1,6 @@
 #Data standardisation---------------------
 
 #1. Set up ---------------------------
-#set working directory
-setwd("~/Data Analysis")
 #import raw data
 raw.data <- read.csv("cleaned_Gt_data.csv", header = TRUE)
 #load required packages
